@@ -75,13 +75,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh workflow run build-ipa.yml --ref main \
+          gh workflow run build-ipa.yml --repo "$GITHUB_REPOSITORY" --ref main \
             -f ipa_url="${{ vars.VITRINE_IPA_URL }}" \
             -f upload_method=artifacts
           echo "Waiting for the build workflow to start..."
           RUN_ID=""
           for i in $(seq 1 30); do
-            RUN_ID=$(gh run list --workflow build-ipa.yml --event workflow_dispatch --limit 1 --json databaseId --jq '.[0].databaseId')
+            RUN_ID=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow build-ipa.yml --event workflow_dispatch --limit 1 --json databaseId --jq '.[0].databaseId')
             if [ -n "$RUN_ID" ]; then break; fi
             sleep 5
           done
@@ -112,14 +112,14 @@ jobs:
           RUN_ID: ${{ steps.dispatch.outputs.run_id }}
           TAG: ${{ steps.upstream.outputs.tag }}
         run: |
-          gh run download "$RUN_ID" --name vitrine.ipa --dir build-out
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name vitrine.ipa --dir build-out
           RELEASE_TAG="vitrine-$TAG"
           IPA=$(find build-out -name '*.ipa' | head -n 1)
           if [ -z "$IPA" ]; then echo "No IPA in artifact" >&2; exit 1; fi
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" "$IPA" --clobber
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "$IPA" --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create "$RELEASE_TAG" "$IPA" --title "Vitrine $TAG" --notes "Built automatically from upstream release $TAG." --target main
+            gh release create "$RELEASE_TAG" "$IPA" --repo "$GITHUB_REPOSITORY" --title "Vitrine $TAG" --notes "Built automatically from upstream release $TAG." --target main
           fi
           echo "Published $RELEASE_TAG"
 
