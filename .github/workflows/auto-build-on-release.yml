@@ -20,7 +20,6 @@ on:
 permissions:
   actions: write
   contents: write
-  workflows: write
 
 concurrency:
   group: vitrine-auto-build
@@ -86,9 +85,15 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          BEFORE=$(git rev-parse HEAD)
           git remote add upstream "https://github.com/$UPSTREAM.git" 2>/dev/null || git remote set-url upstream "https://github.com/$UPSTREAM.git"
           git fetch upstream main
-          git merge "upstream/main" -m "Sync upstream $TAG"
+          git merge "upstream/main" -m "Sync upstream $TAG" -X ours
+          # GITHUB_TOKEN cannot push changes to workflow files. Keep this fork's
+          # .github contents (workflows + state) exactly as they were.
+          git checkout "$BEFORE" -- .github
+          git add -A
+          git commit -m "Keep fork automation files" --allow-empty
           git push origin main
 
   build:
