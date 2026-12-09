@@ -1,21 +1,26 @@
 name: Auto-build on upstream release
 
-# Polls upstream for a new release, syncs this fork, rebuilds the IPA with the
-# same decrypted source IPA, and publishes the result as a release in this fork.
+# Event-driven: triggered by repository_dispatch (sent by the local watcher on
+# a new upstream release) or manually. No cron schedule.
 
 on:
-  schedule:
-    - cron: '23 */6 * * *'
+  repository_dispatch:
+    types: [upstream-release]
   workflow_dispatch:
     inputs:
+      tag:
+        description: 'Upstream tag to build (blank = newest upstream release)'
+        required: false
+        type: string
       force:
-        description: 'Rebuild even if the upstream tag has not changed'
+        description: 'Rebuild even if this tag was already built'
         type: boolean
         default: false
 
 permissions:
   actions: write
   contents: write
+  workflows: write
 
 concurrency:
   group: vitrine-auto-build
@@ -24,9 +29,49 @@ concurrency:
 env:
   UPSTREAM: My-Name-Is-Jeff/vitrine
   STATE_FILE: .github/vitrine-last-release
+  THEOS: ${{ github.workspace }}/theos
 
 jobs:
-  build-new-release:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      build: ${{ steps.gate.outputs.build }}
+    steps:
+      - name: Checkout fork
+        uses: actions/checkout@v5
+        with:
+          ref: main
+
+      - name: Resolve upstream tag
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ github.event.client_payload.tag || inputs.tag }}
+        run: |
+          if [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG=$(gh api "repos/$UPSTREAM/releases?per_page=1" --jq '.[0].tag_name')
+          fi
+          if [ -z "$TAG" ]; then echo "No upstream tag resolved" >&2; exit 1; fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Upstream release: $TAG"
+
+      - name: Check whether this tag was built
+        id: gate
+        run: |
+          LAST=$(cat "$STATE_FILE" 2>/dev/null || true)
+          if [ "$LAST" = "${{ steps.tag.outputs.tag }}" ] && [ "${{ inputs.force }}" != "true" ]; then
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            echo "Already built ${{ steps.tag.outputs.tag }}; nothing to do."
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  sync:
+    needs: prepare
+    if: needs.prepare.outputs.build == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout fork
@@ -35,32 +80,9 @@ jobs:
           ref: main
           fetch-depth: 0
 
-      - name: Get upstream release tag
-        id: upstream
+      - name: Merge upstream main into the fork
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          TAG=$(gh api "repos/$UPSTREAM/releases?per_page=1" --jq '.[0].tag_name')
-          if [ -z "$TAG" ]; then echo "No upstream release found" >&2; exit 1; fi
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "Upstream release: $TAG"
-
-      - name: Check whether this release was built
-        id: gate
-        run: |
-          LAST=$(cat "$STATE_FILE" 2>/dev/null || true)
-          echo "last=$LAST" >> "$GITHUB_OUTPUT"
-          if [ "$LAST" = "${{ steps.upstream.outputs.tag }}" ] && [ "${{ inputs.force }}" != "true" ]; then
-            echo "build=false" >> "$GITHUB_OUTPUT"
-            echo "Already built ${{ steps.upstream.outputs.tag }}; nothing to do."
-          else
-            echo "build=true" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Sync fork main with upstream
-        if: steps.gate.outputs.build == 'true'
-        env:
-          TAG: ${{ steps.upstream.outputs.tag }}
+          TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -69,66 +91,71 @@ jobs:
           git merge "upstream/main" -m "Sync upstream $TAG"
           git push origin main
 
-      - name: Dispatch IPA build
-        id: dispatch
-        if: steps.gate.outputs.build == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh workflow run build-ipa.yml --repo "$GITHUB_REPOSITORY" --ref main \
-            -f ipa_url="${{ vars.VITRINE_IPA_URL }}" \
-            -f upload_method=artifacts
-          echo "Waiting for the build workflow to start..."
-          RUN_ID=""
-          for i in $(seq 1 30); do
-            RUN_ID=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow build-ipa.yml --event workflow_dispatch --limit 1 --json databaseId --jq '.[0].databaseId')
-            if [ -n "$RUN_ID" ]; then break; fi
-            sleep 5
-          done
-          if [ -z "$RUN_ID" ]; then echo "Could not find the dispatched run" >&2; exit 1; fi
-          echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
-          echo "Dispatched run: $RUN_ID"
+  build:
+    needs: [prepare, sync]
+    if: needs.prepare.outputs.build == 'true'
+    runs-on: macos-latest
+    steps:
+      - name: Checkout synced fork main
+        uses: actions/checkout@v5
+        with:
+          ref: main
 
-      - name: Wait for the build
-        if: steps.gate.outputs.build == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RUN_ID: ${{ steps.dispatch.outputs.run_id }}
-        run: |
-          for i in $(seq 1 160); do
-            STATUS=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq .status)
-            if [ "$STATUS" = "completed" ]; then break; fi
-            echo "Build status: $STATUS"
-            sleep 15
-          done
-          CONCLUSION=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq .conclusion)
-          echo "Build conclusion: $CONCLUSION"
-          [ "$CONCLUSION" = "success" ] || exit 1
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
 
-      - name: Publish built IPA as a release
-        if: steps.gate.outputs.build == 'true'
+      - name: Checkout Theos
+        uses: actions/checkout@v5
+        with:
+          repository: theos/theos
+          path: theos
+          submodules: recursive
+
+      - name: Install tools
+        run: |
+          brew install make dpkg ldid
+          python3 -m pip install --break-system-packages git+https://github.com/asdfzxcvbn/pyzule-rw.git
+
+      - name: Download source IPA
+        env:
+          IPA_URL: ${{ vars.VITRINE_IPA_URL }}
+        run: |
+          mkdir -p ipa
+          curl -fsSL "$IPA_URL" -o ipa/spotify.ipa
+          case "$(file --mime-type -b ipa/spotify.ipa)" in application/zip|application/x-ios-app) ;; *) echo "::error::Not an IPA"; exit 1 ;; esac
+
+      - name: Build
+        run: make release
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v5
+        with:
+          name: vitrine.ipa
+          path: out/*.ipa
+          if-no-files-found: error
+
+      - name: Publish release in this fork
         env:
           GH_TOKEN: ${{ github.token }}
-          RUN_ID: ${{ steps.dispatch.outputs.run_id }}
-          TAG: ${{ steps.upstream.outputs.tag }}
+          TAG: ${{ needs.prepare.outputs.tag }}
         run: |
-          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name vitrine.ipa --dir build-out
+          IPA=$(find out -name '*.ipa' | head -n 1)
+          if [ -z "$IPA" ]; then echo "No IPA built" >&2; exit 1; fi
           RELEASE_TAG="vitrine-$TAG"
-          IPA=$(find build-out -name '*.ipa' | head -n 1)
-          if [ -z "$IPA" ]; then echo "No IPA in artifact" >&2; exit 1; fi
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" "$IPA" --repo "$GITHUB_REPOSITORY" --clobber
           else
             gh release create "$RELEASE_TAG" "$IPA" --repo "$GITHUB_REPOSITORY" --title "Vitrine $TAG" --notes "Built automatically from upstream release $TAG." --target main
           fi
-          echo "Published $RELEASE_TAG"
 
-      - name: Record the built tag
-        if: steps.gate.outputs.build == 'true'
+      - name: Record built tag
         env:
-          TAG: ${{ steps.upstream.outputs.tag }}
+          TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           echo "$TAG" > "$STATE_FILE"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add "$STATE_FILE"
           if git diff --cached --quiet; then
             echo "State unchanged"
