@@ -99,7 +99,8 @@ jobs:
   build:
     needs: [prepare, sync]
     if: needs.prepare.outputs.build == 'true'
-    runs-on: macos-latest
+    # arm64 (macos-latest) is often capacity-constrained; Intel is more available.
+    runs-on: macos-15-intel
     steps:
       - name: Checkout synced fork main
         uses: actions/checkout@v5
