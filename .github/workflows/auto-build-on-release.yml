@@ -89,8 +89,10 @@ jobs:
           git remote add upstream "https://github.com/$UPSTREAM.git" 2>/dev/null || git remote set-url upstream "https://github.com/$UPSTREAM.git"
           git fetch upstream main
           git merge "upstream/main" -m "Sync upstream $TAG" -X ours
-          # GITHUB_TOKEN cannot push changes to workflow files. Keep this fork's
-          # .github contents (workflows + state) exactly as they were.
+          # GITHUB_TOKEN cannot create/update workflow files. Replace the whole
+          # .github tree with the fork's pre-merge version, dropping any new
+          # upstream files that the merge brought in.
+          rm -rf .github
           git checkout "$BEFORE" -- .github
           git add -A
           git commit -m "Keep fork automation files" --allow-empty
