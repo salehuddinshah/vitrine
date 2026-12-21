@@ -88,14 +88,19 @@ jobs:
           BEFORE=$(git rev-parse HEAD)
           git remote add upstream "https://github.com/$UPSTREAM.git" 2>/dev/null || git remote set-url upstream "https://github.com/$UPSTREAM.git"
           git fetch upstream main
-          git merge "upstream/main" -m "Sync upstream $TAG" -X ours
-          # GITHUB_TOKEN cannot create/update workflow files. Replace the whole
-          # .github tree with the fork's pre-merge version, dropping any new
-          # upstream files that the merge brought in.
+          git merge "upstream/main" -m "Sync upstream $TAG" -X ours || true
+          # GITHUB_TOKEN cannot create/update workflow files, and upstream may
+          # modify/delete files under .github. Replace the whole .github tree
+          # with the fork's pre-merge version (keeping only our single workflow).
           rm -rf .github
           git checkout "$BEFORE" -- .github
           git add -A
-          git commit -m "Keep fork automation files" --allow-empty
+          if [ -n "$(git diff --name-only --diff-filter=U)" ]; then
+            echo "Unresolved conflicts outside .github:" >&2
+            git diff --name-only --diff-filter=U >&2
+            exit 1
+          fi
+          git commit -m "Sync upstream $TAG" --allow-empty
           git push origin main
 
   build:
