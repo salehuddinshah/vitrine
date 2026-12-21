@@ -40,6 +40,7 @@ extern const CGFloat SGTileRowInset;
 UIView *SGNote(NSString *text);
 void SGFitNote(UITableView *table, UIView *wrapper, CGFloat top, CGFloat bottom);
 // The now playing bar and the tab bar float over the content, so a page insets itself under them.
+CGFloat SGBarBottomInsetForView(UIView *view);
 void SGInsetForBars(UITableView *table);
 
 CGFloat SGSectionHeaderHeight(void);   // grows with the header's text
@@ -51,11 +52,17 @@ UIView *SGSectionHeaderAsIs(UITableView *table, NSString *title);
 UIView *SGSectionFooter(UITableView *table, NSString *text);
 CGFloat SGSectionFooterHeight(UITableView *table, NSString *text);
 UITableViewCell *SGDequeueCell(UITableView *table, NSString *identifier);
+// A row of a choice list: a checkmark in `color` as its accessory when `checked`, none otherwise, and VoiceOver
+// reads it as a button that is Selected when checked. Set on every row, so a reused cell loses what it was given.
+void SGCheckCell(UITableViewCell *cell, BOOL checked, UIColor *color);
 
 void SGOpenURL(NSString *url);
 extern NSString *const SGRepoURL;
 // The controller on top of the key window, through whatever is presented over it.
 UIViewController *SGTopController(void);
+// The share sheet for `file`, presented by the top controller, its popover anchored on that controller's view.
+// `done`, when given, is the sheet's completionWithItemsHandler.
+void SGShareFile(NSURL *file, UIActivityViewControllerCompletionWithItemsHandler done);
 // "Restart Spotify" with `message`, Later and Restart now: for a switch that only takes effect at launch and changes
 // enough of the app that it should not be left half in the old state.
 void SGOfferRestart(NSString *message);
